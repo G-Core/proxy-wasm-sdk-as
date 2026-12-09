@@ -54,10 +54,10 @@ registerRootContext(
 
 **Import paths**: there are exactly two import paths for SDK symbols.
 
-| Import path                                   | Contents                                                                                                                       |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `@gcoredev/proxy-wasm-sdk-as/assembly`        | `RootContext`, `Context`, enums, `stream_context`, `log`, `registerRootContext`, header, buffer, and property functions        |
-| `@gcoredev/proxy-wasm-sdk-as/assembly/fastedge` | `getEnv`, `getDictionary`, `getSecret`, `getSecretEffectiveAt`, `KvStore`, `getCurrentTime`, `setLogLevel`                   |
+| Import path                                     | Contents                                                                                                                |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `@gcoredev/proxy-wasm-sdk-as/assembly`          | `RootContext`, `Context`, enums, `stream_context`, `log`, `registerRootContext`, header, buffer, and property functions |
+| `@gcoredev/proxy-wasm-sdk-as/assembly/fastedge` | `getEnv`, `getDictionary`, `getSecret`, `getSecretEffectiveAt`, `KvStore`, `getCurrentTime`, `setLogLevel`              |
 
 Always import from these barrel exports. Do not import from sub-paths such as `assembly/fastedge/kvStore` or `assembly/runtime`.
 
@@ -275,6 +275,12 @@ This means:
 Do not use patterns like this — they will not work on FastEdge:
 
 ```typescript
+import {
+  Context,
+  FilterHeadersStatusValues,
+  stream_context,
+} from "@gcoredev/proxy-wasm-sdk-as/assembly";
+
 class MyContext extends Context {
   private savedToken: string = ""; // NOT preserved between hooks on FastEdge
 
@@ -308,7 +314,7 @@ The CDN resource (or rule) chooses where `onRequestHeaders` runs: **before cache
 Consequences:
 
 - A request gate (authentication, geo block) must run before cache: nothing else runs on a cache hit.
-- Response hooks run once per cache fill. Headers added in `onResponseHeaders` are cached with the response and served on every hit.
+- Response hooks run only on a cache miss, not on every request. `onResponseBody` may still be called several times for one response. Headers added in `onResponseHeaders` are cached with the response and served on every hit.
 - With both `onRequestHeaders` stages attached, both run, before cache first.
 
 ### Passing Data Between Hooks
@@ -318,6 +324,12 @@ How data reaches later hooks depends on where it is written.
 **From `onRequestHeaders` before cache**: custom properties (`set_property`) do **not** reach later hooks. Add a request header with `stream_context.headers.request.add` (`replace` does not add a header the client did not send). Later hooks read it back with `stream_context.headers.request.get`. The origin receives that header too.
 
 ```typescript
+import {
+  Context,
+  FilterHeadersStatusValues,
+  stream_context,
+} from "@gcoredev/proxy-wasm-sdk-as/assembly";
+
 class MyContext extends Context {
   onRequestHeaders(
     headers: u32,
@@ -343,6 +355,7 @@ class MyContext extends Context {
 
 ```typescript
 import {
+  Context,
   set_property,
   get_property,
   stream_context,
@@ -673,13 +686,14 @@ if (buf.byteLength >= 2) {
 
 Writing the request properties with `set_property` changes where the request is sent. The effect depends on the property and on the stage that writes it (see [Hook Stages and the Cache](#hook-stages-and-the-cache)).
 
-- `set_property("request.path", ...)` and `set_property("request.query", ...)`: the origin receives the new path or query. All hooks still run, at either stage.
+- `set_property("request.path", ...)` and `set_property("request.query", ...)`: the origin receives the new path or query. The later hooks still run (on a cache miss, when the write is before cache).
 - `request.url` with a host (`https://other.example.com/x`) or `request.host`, written in `onRequestHeaders` **before cache**: the request goes straight to that address and **every later hook is skipped** (after-cache `onRequestHeaders`, `onRequestBody`, `onResponseHeaders`, `onResponseBody`). The new address receives the client's `Host` header. A `request.host` value without a scheme is sent over `http`. This is how the platform works: an app that reroutes before cache must not rely on its later hooks for that request.
-- The same writes in `onRequestHeaders` **after cache**: the request goes to the new address and the later hooks run.
+- The same writes in `onRequestHeaders` **after cache**: the request goes to the new address and the later hooks run. The new address receives the `Host` header set in the CDN resource's host header option, over `https`.
 - `request.url` without a host (`/new?x=1`) written before cache is ignored.
 
 ```typescript
 import {
+  Context,
   set_property,
   FilterHeadersStatusValues,
 } from "@gcoredev/proxy-wasm-sdk-as/assembly";
@@ -689,7 +703,7 @@ class MyContext extends Context {
     headers: u32,
     end_of_stream: bool,
   ): FilterHeadersStatusValues {
-    // The origin receives /v2/api; all hooks still run
+    // The origin receives /v2/api; later hooks still run on a cache miss
     set_property("request.path", String.UTF8.encode("/v2/api"));
     return FilterHeadersStatusValues.Continue;
   }
