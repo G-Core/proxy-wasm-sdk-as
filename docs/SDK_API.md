@@ -1,6 +1,6 @@
 # AssemblyScript Proxy-Wasm SDK — API Reference
 
-Complete API reference for `@gcoredev/proxy-wasm-sdk-as` version 1.2.3. This SDK enables writing CDN filter applications (proxy-wasm plugins) in AssemblyScript that compile to WebAssembly and run on the FastEdge platform.
+Complete API reference for `@gcoredev/proxy-wasm-sdk-as`. This SDK enables writing CDN filter applications (proxy-wasm plugins) in AssemblyScript that compile to WebAssembly and run on the FastEdge platform.
 
 ## Quick Start
 
@@ -52,7 +52,20 @@ registerRootContext(
 );
 ```
 
-**No default parameters on nested functions**: AssemblyScript compiles functions defined inside a method body to `call_indirect` entries in the WebAssembly element table. Default parameter values are applied at direct call sites only — for indirect calls, unspecified argument slots receive `0` (a null pointer). If those slots are used as strings or objects, the wasm traps with a memory access out-of-bounds error at runtime. Fix: promote the helper to a `private` class method (dispatched as a direct call; defaults apply correctly), or pass all arguments explicitly at every call site.
+**Import paths**: there are exactly two import paths for SDK symbols.
+
+| Import path                                     | Contents                                                                                                                |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `@gcoredev/proxy-wasm-sdk-as/assembly`          | `RootContext`, `Context`, enums, `stream_context`, `log`, `registerRootContext`, header, buffer, and property functions |
+| `@gcoredev/proxy-wasm-sdk-as/assembly/fastedge` | `getEnv`, `getDictionary`, `getSecret`, `getSecretEffectiveAt`, `KvStore`, `getCurrentTime`, `setLogLevel`              |
+
+Always import from these barrel exports. Do not import from sub-paths such as `assembly/fastedge/kvStore` or `assembly/runtime`.
+
+**No `try/catch`**: AssemblyScript does not support `try/catch` in most contexts. Handle errors through return values and null checks.
+
+**Explicit numeric types**: use `u32`, `i32`, `usize`, `f64`, `u64`, and `bool` — not `number` or `boolean`.
+
+**No default parameters on nested functions**: AssemblyScript compiles functions defined inside a method body to `call_indirect` entries in the WebAssembly element table. Default parameter values are applied at direct call sites only — for indirect calls, unspecified argument slots receive `0` (a null pointer). If those slots are used as strings or objects (for example `.length` or `.split()`), the wasm traps with a memory access out-of-bounds error at runtime. Fix: promote the helper to a `private` class method (dispatched as a direct call; defaults apply correctly), or pass all arguments explicitly at every call site.
 
 ### Build Configuration
 
@@ -85,7 +98,7 @@ Your `package.json` must declare the SDK as a dependency and include `@assemblys
 ```json
 {
   "dependencies": {
-    "@gcoredev/proxy-wasm-sdk-as": "^1.2.3"
+    "@gcoredev/proxy-wasm-sdk-as": "^1.2.4"
   },
   "devDependencies": {
     "assemblyscript": "^0.28.9",
@@ -251,7 +264,7 @@ class MyContext extends Context {
 
 ### Hook State Isolation
 
-On the FastEdge CDN platform, **a `Context` instance only exists for the duration of a single lifecycle hook invocation**. It is re-created fresh for each hook. Different hooks may execute on entirely different servers: `onRequestHeaders` runs in nginx, while `onRequestBody`, `onResponseHeaders`, and `onResponseBody` run in core-proxy.
+On the FastEdge CDN platform, **a `Context` instance only exists for the duration of a single lifecycle hook invocation**. It does not persist across the request. Different hooks may run on entirely different servers: `onRequestHeaders` before cache runs in nginx, while `onRequestHeaders` after cache, `onRequestBody`, `onResponseHeaders`, and `onResponseBody` run in core-proxy.
 
 This means:
 
@@ -262,6 +275,12 @@ This means:
 Do not use patterns like this — they will not work on FastEdge:
 
 ```typescript
+import {
+  Context,
+  FilterHeadersStatusValues,
+  stream_context,
+} from "@gcoredev/proxy-wasm-sdk-as/assembly";
+
 class MyContext extends Context {
   private savedToken: string = ""; // NOT preserved between hooks on FastEdge
 
@@ -280,10 +299,63 @@ class MyContext extends Context {
 }
 ```
 
-To pass data between hooks, use `set_property` and `get_property`:
+See [Passing Data Between Hooks](#passing-data-between-hooks) for the supported mechanisms.
+
+### Hook Stages and the Cache
+
+The CDN resource (or rule) chooses where `onRequestHeaders` runs: **before cache** (resource option `on_request_headers`), **after cache** (`on_request_headers_after_cache`), or both. The application code is the same; the stage is deployment configuration.
+
+| Hook                                                   | Cache hit | Cache miss |
+| ------------------------------------------------------ | --------- | ---------- |
+| `onRequestHeaders` before cache                        | runs      | runs       |
+| `onRequestHeaders` after cache                         | not run   | runs       |
+| `onRequestBody`, `onResponseHeaders`, `onResponseBody` | not run   | runs       |
+
+Consequences:
+
+- A request gate (authentication, geo block) must run before cache: nothing else runs on a cache hit.
+- Response hooks run only on a cache miss, not on every request. `onResponseBody` may still be called several times for one response. Headers added in `onResponseHeaders` are cached with the response and served on every hit.
+- With both `onRequestHeaders` stages attached, both run, before cache first.
+
+### Passing Data Between Hooks
+
+How data reaches later hooks depends on where it is written.
+
+**From `onRequestHeaders` before cache**: custom properties (`set_property`) do **not** reach later hooks. Add a request header with `stream_context.headers.request.add` (`replace` does not add a header the client did not send). Later hooks read it back with `stream_context.headers.request.get`. The origin receives that header too.
 
 ```typescript
 import {
+  Context,
+  FilterHeadersStatusValues,
+  stream_context,
+} from "@gcoredev/proxy-wasm-sdk-as/assembly";
+
+class MyContext extends Context {
+  onRequestHeaders(
+    headers: u32,
+    end_of_stream: bool,
+  ): FilterHeadersStatusValues {
+    const token = stream_context.headers.request.get("authorization");
+    stream_context.headers.request.add(
+      "x-auth-state",
+      token == "" ? "anonymous" : "token",
+    );
+    return FilterHeadersStatusValues.Continue;
+  }
+
+  onResponseHeaders(a: u32, end_of_stream: bool): FilterHeadersStatusValues {
+    const state = stream_context.headers.request.get("x-auth-state");
+    stream_context.headers.response.add("x-auth-seen", state);
+    return FilterHeadersStatusValues.Continue;
+  }
+}
+```
+
+**From `onRequestHeaders` after cache or from `onRequestBody`**: `set_property` / `get_property` with a custom key reaches the later hooks of the same request.
+
+```typescript
+import {
+  Context,
   set_property,
   get_property,
   stream_context,
@@ -291,6 +363,7 @@ import {
 } from "@gcoredev/proxy-wasm-sdk-as/assembly";
 
 class MyContext extends Context {
+  // Configured to run after cache
   onRequestHeaders(
     headers: u32,
     end_of_stream: bool,
@@ -387,8 +460,8 @@ Used with `get_buffer_bytes` and `set_buffer_bytes`. Only these three values are
 
 | Value                  | Integer | Description                                                     |
 | ---------------------- | ------- | --------------------------------------------------------------- |
-| `HttpRequestBody`      | 0       | The HTTP request body. Immutable in `onLog`.                    |
-| `HttpResponseBody`     | 1       | The HTTP response body. Immutable in `onLog`.                   |
+| `HttpRequestBody`      | 0       | The HTTP request body.                                          |
+| `HttpResponseBody`     | 1       | The HTTP response body.                                         |
 | `HttpCallResponseBody` | 4       | The body of a completed outbound HTTP call response. Immutable. |
 
 ---
@@ -417,7 +490,7 @@ Each manipulator exposes the following interface:
 | -------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `get(name: string): string`                  | `string`    | Get the value of a header by name.                                                                                                                                 |
 | `add(name: string, value: string): void`     | `void`      | Add a header (does not replace existing).                                                                                                                          |
-| `replace(name: string, value: string): void` | `void`      | Replace an existing header value.                                                                                                                                  |
+| `replace(name: string, value: string): void` | `void`      | Replace an existing header value. No-op if the header is not present.                                                                                              |
 | `remove(name: string): void`                 | `void`      | Remove a header. **Known limitation**: on the FastEdge CDN (nginx-based), `remove` sets the header value to an empty string rather than fully removing the header. |
 | `get_headers(): Headers`                     | `Headers`   | Get all headers as an array of `HeaderPair`.                                                                                                                       |
 | `set_headers(headers: Headers): void`        | `void`      | Replace all headers.                                                                                                                                               |
@@ -492,7 +565,7 @@ function set_buffer_bytes(
 
 `set_buffer_bytes` replaces the range `[start, start+length)` in the body or buffer with `value`. To replace the entire body, pass `start=0` and `length=body_buffer_length`.
 
-See [BufferTypeValues](#buffertypevalues) for supported buffer identifiers.
+Use `BufferTypeValues.HttpRequestBody` in `onRequestBody` and `BufferTypeValues.HttpResponseBody` in `onResponseBody`. See [BufferTypeValues](#buffertypevalues) for supported buffer identifiers.
 
 **Reading and rewriting the request body:**
 
@@ -552,7 +625,7 @@ function set_property(path: string, data: ArrayBuffer): WasmResultValues;
 
 `get_property` returns an empty `ArrayBuffer` (`byteLength == 0`) when the property is not found. Check `byteLength > 0` before decoding. All properties listed below are UTF-8 encoded strings decoded with `String.UTF8.decode()`, except `response.status` which is a 2-byte big-endian unsigned 16-bit integer.
 
-`set_property` stores a custom property value accessible in later hooks via `get_property`. It does not modify the built-in properties in the table below.
+`set_property` with a custom key stores a value that later hooks can read with `get_property`; see [Passing Data Between Hooks](#passing-data-between-hooks) for which hooks can do this. Writing `request.path`, `request.query`, `request.url`, or `request.host` changes where the request goes; see [Rewriting the Upstream](#rewriting-the-upstream).
 
 **Available properties on the FastEdge platform:**
 
@@ -606,6 +679,36 @@ if (buf.byteLength >= 2) {
   const bytes = Uint8Array.wrap(buf);
   const status: u32 = ((bytes[0] as u32) << 8) | (bytes[1] as u32);
   log(LogLevelValues.info, "Status: " + status.toString());
+}
+```
+
+### Rewriting the Upstream
+
+Writing the request properties with `set_property` changes where the request is sent. The effect depends on the property and on the stage that writes it (see [Hook Stages and the Cache](#hook-stages-and-the-cache)).
+
+- `set_property("request.path", ...)` and `set_property("request.query", ...)`: the origin receives the new path or query. The later hooks still run (on a cache miss, when the write is before cache).
+- `request.url` with a host (`https://other.example.com/x`) or `request.host`, written in `onRequestHeaders` **before cache**: the request goes straight to that address and **every later hook is skipped** (after-cache `onRequestHeaders`, `onRequestBody`, `onResponseHeaders`, `onResponseBody`). The new address receives the client's `Host` header. A `request.host` value without a scheme is sent over `http`. This is how the platform works: an app that reroutes before cache must not rely on its later hooks for that request.
+- The same writes in `onRequestHeaders` **after cache**: the request goes to the new address and the later hooks run. The new address receives the `Host` header set in the CDN resource's host header option, over `https`.
+- `request.url` without a host (`/new?x=1`) written before cache is ignored.
+- Before cache, a `request.url` or `request.host` write whose host does not resolve, or resolves to a private address, is ignored: the request goes to the configured origin and the later hooks run.
+- Before cache, `request.path` and `request.query` written together with `request.url` or `request.host` apply to the new address, and response headers added in the same `onRequestHeaders` still reach the client.
+
+```typescript
+import {
+  Context,
+  set_property,
+  FilterHeadersStatusValues,
+} from "@gcoredev/proxy-wasm-sdk-as/assembly";
+
+class MyContext extends Context {
+  onRequestHeaders(
+    headers: u32,
+    end_of_stream: bool,
+  ): FilterHeadersStatusValues {
+    // The origin receives /v2/api; later hooks still run on a cache miss
+    set_property("request.path", String.UTF8.encode("/v2/api"));
+    return FilterHeadersStatusValues.Continue;
+  }
 }
 ```
 
@@ -967,9 +1070,9 @@ Returns a `KvStore` instance, or `null` if the store cannot be opened (e.g., the
 | ------------------------------------------------------------------- | --------------------- | ---------------------------------------------------------------------- |
 | `get(key: string): ArrayBuffer \| null`                             | `ArrayBuffer \| null` | Get the raw bytes for a key. `null` if not found.                      |
 | `scan(pattern: string): string[]`                                   | `string[]`            | Glob-style key scan. Pattern must include a wildcard (e.g., `"foo*"`). |
-| `zrangeByScore(key: string, min: f64, max: f64): ValueScoreTuple[]` | `ValueScoreTuple[]`   | Sorted set range query: returns entries where `min <= score <= max`.    |
+| `zrangeByScore(key: string, min: f64, max: f64): ValueScoreTuple[]` | `ValueScoreTuple[]`   | Sorted set range query: returns entries where `min <= score <= max`.   |
 | `zscan(key: string, pattern: string): ValueScoreTuple[]`            | `ValueScoreTuple[]`   | Sorted set pattern scan: matches values against the glob pattern.      |
-| `bfExists(key: string, item: string): boolean`                      | `boolean`             | Bloom filter membership check. Returns `true` if item may exist.       |
+| `bfExists(key: string, item: string): bool`                         | `bool`                | Bloom filter membership check. Returns `true` if item may exist.       |
 
 **`get` returns `ArrayBuffer | null`** — the caller must decode the buffer:
 
