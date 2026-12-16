@@ -6,9 +6,13 @@ on:
 
   workflow_call: # allow this workflow to be called by other workflows
 
+# Builds code from fork pull requests: hosted runner, read-only token, no secrets.
+permissions:
+  contents: read
+
 jobs:
   unit_tests:
-    runs-on: [self-hosted, ubuntu-22-04, regular]
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
