@@ -12,6 +12,9 @@ on:
         required: true
         default: "true"
 
+permissions:
+  contents: read
+
 jobs:
   # Gihub Actions do not allow regex validation for numbers in *.*.x branch names
   validate_branch_name:
@@ -41,6 +44,11 @@ jobs:
   npm_release:
     needs: [unit_tests]
     uses: ./.github/workflows/release.yaml
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write # npm provenance and trusted publishing, as release.yaml requires
     with:
       dry_run: ${{ github.event.inputs.dry_run || 'true' }}
     secrets:
