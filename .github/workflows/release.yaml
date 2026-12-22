@@ -10,6 +10,9 @@ on:
       GH_TOKEN:
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   release:
     name: NPM Release
@@ -22,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -32,8 +35,11 @@ jobs:
 
       - name: Dry Run Status
         id: dry_run
+        # Passed through env, never interpolated into the script, so input can't inject shell.
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [[ ${{ inputs.dry_run }} == true ]]; then
+          if [[ "$DRY_RUN" == "true" ]]; then
             echo "Running NPM release in dry-run mode"
             echo "dry_run=--dry-run" >> $GITHUB_OUTPUT
           else
@@ -46,4 +52,6 @@ jobs:
           # NPM_TOKEN is not set as we are using NPM's Trusted Publishing with OIDC
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
           CI: true # Used to bypass husky hooks
-        run: pnpm dlx semantic-release@25 ${{ steps.dry_run.outputs.dry_run }}
+          DRY_RUN_FLAG: ${{ steps.dry_run.outputs.dry_run }}
+        # The locked copy from pnpm-lock.yaml, never one fetched at release time.
+        run: pnpm exec semantic-release $DRY_RUN_FLAG
