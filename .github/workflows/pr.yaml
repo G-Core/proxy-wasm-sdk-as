@@ -21,6 +21,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node Environment
         uses: ./.github/setup-node
@@ -29,19 +31,19 @@ jobs:
         run: npm run asbuild
 
       - name: Build body example
-        run: cd examples/body && pnpm install && pnpm run asbuild
+        run: cd examples/body && pnpm install --frozen-lockfile && pnpm run asbuild
 
       - name: Build headers example
-        run: cd examples/headers && pnpm install && pnpm run asbuild
+        run: cd examples/headers && pnpm install --frozen-lockfile && pnpm run asbuild
 
       - name: Build jwt example
-        run: cd examples/jwt && pnpm install && pnpm run asbuild
+        run: cd examples/jwt && pnpm install --frozen-lockfile && pnpm run asbuild
 
       - name: Build KvStore example
-        run: cd examples/kvStore && pnpm install && pnpm run asbuild
+        run: cd examples/kvStore && pnpm install --frozen-lockfile && pnpm run asbuild
 
       - name: Build properties example
-        run: cd examples/properties && pnpm install && pnpm run asbuild
+        run: cd examples/properties && pnpm install --frozen-lockfile && pnpm run asbuild
 
       - name: Build variablesAndSecrets example
-        run: cd examples/variablesAndSecrets && pnpm install && pnpm run asbuild
+        run: cd examples/variablesAndSecrets && pnpm install --frozen-lockfile && pnpm run asbuild
