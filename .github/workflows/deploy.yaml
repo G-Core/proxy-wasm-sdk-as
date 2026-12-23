@@ -26,10 +26,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Validate branch name
         run: |
-          branch_name=$(echo $GITHUB_REF | cut -d'/' -f3)
+          branch_name=$(echo "$GITHUB_REF" | cut -d'/' -f3)
           if [[ $branch_name =~ ^[0-9]+(\.[0-9]+)?\.x$ ]] || [[ $branch_name == "master" ]] || [[ $branch_name == "next" ]] || [[ $branch_name == "next-major" ]] || [[ $branch_name == "beta" ]] || [[ $branch_name == "alpha" ]]; then
             echo "Branch name is valid"
           else
@@ -51,5 +53,3 @@ jobs:
       id-token: write # npm provenance and trusted publishing, as release.yaml requires
     with:
       dry_run: ${{ github.event.inputs.dry_run || 'true' }}
-    secrets:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

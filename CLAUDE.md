@@ -114,6 +114,10 @@ When starting any non-trivial task (multi-step, multiple files, features, etc.):
 2. Mark tasks `in_progress` when starting, `completed` when done
 3. This helps track progress and prevents missed steps
 
+### Workflow and Supply-Chain Changes
+
+Check every change to `.github/**` or the lock file against `SECURITY-REVIEW.md`.
+
 ### Parallel Agents
 
 For independent work, spawn parallel agents:
